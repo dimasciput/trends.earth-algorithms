@@ -26,6 +26,25 @@ def _select_lc(lc, year, logger, fake_data=False):
     return image
 
 
+LC_SOURCE_DEFAULT_NODATA = 255
+
+
+def _select_lc_source(lc, year, lc_source):
+    """Select one year from a land cover source asset.
+
+    ``lc_source`` is a dict with ``band_template`` (e.g. ``"classification_{year}"``)
+    and ``available_years``. Unlike the ESA CCI asset, years are not assumed to be
+    contiguous, so a missing year is an error (no fallback to a neighbouring year).
+    """
+    if year not in lc_source["available_years"]:
+        raise ValueError(
+            f"Year {year} is not available in land cover source "
+            f"{lc_source['asset']}. Available years: "
+            f"{sorted(lc_source['available_years'])}"
+        )
+    return lc.select(lc_source["band_template"].format(year=year))
+
+
 def land_cover(
     year_initial,
     year_final,
@@ -36,19 +55,52 @@ def land_cover(
     logger,
     annual_lc=False,
     fake_data=False,  # return data from closest available year if year is outside of range
+    lc_source=None,  # optional alternative land cover asset (see below)
 ):
     """
     Calculate land cover indicator.
+
+    By default the ESA CCI land cover asset is used. If ``lc_source`` is given
+    it replaces ESA CCI. It is a dict with:
+
+    * ``asset``: GEE image asset id (one band per year),
+    * ``band_template``: band name per year, e.g. ``"classification_{year}"``,
+    * ``available_years``: years present in the asset,
+    * ``nesting``: ``LCLegendNesting`` from the source classes to the custom
+      legend (used in place of ``esa_to_custom_nesting``),
+    * ``nodata`` (optional): nodata class value, default 255.
     """
     logger.debug("Entering land_cover function.")
 
     # Land cover
-    lc = ee.Image("users/geflanddegradation/toolbox_datasets/lcov_esacc_1992_2022")
-    lc = lc.where(lc.eq(9999), -32768)
-    lc = lc.updateMask(lc.neq(-32768))
+    if lc_source is None:
+        lc = ee.Image("users/geflanddegradation/toolbox_datasets/lcov_esacc_1992_2022")
+        lc = lc.where(lc.eq(9999), -32768)
+        lc = lc.updateMask(lc.neq(-32768))
 
-    lc_initial = _select_lc(lc, year_initial, logger)
-    lc_final = _select_lc(lc, year_final, logger)
+        def select_lc(year):
+            return _select_lc(lc, year, logger)
+
+        def year_in_range(year):
+            return LAND_COVER_INITIAL_YEAR <= year <= LAND_COVER_FINAL_YEAR
+
+        range_desc = f"{LAND_COVER_INITIAL_YEAR}-{LAND_COVER_FINAL_YEAR}"
+    else:
+        logger.info(f"Using land cover source {lc_source['asset']}")
+        lc = ee.Image(lc_source["asset"])
+        lc = lc.updateMask(lc.neq(lc_source.get("nodata", LC_SOURCE_DEFAULT_NODATA)))
+        esa_to_custom_nesting = lc_source["nesting"]
+
+        def select_lc(year):
+            return _select_lc_source(lc, year, lc_source)
+
+        def year_in_range(year):
+            return year in lc_source["available_years"]
+
+        range_desc = str(sorted(lc_source["available_years"]))
+
+    lc_initial = select_lc(year_initial)
+    lc_final = select_lc(year_final)
 
     # Transition codes are based on the class code indices (i.e. their order when
     # sorted by class code) - not the class codes themselves. So need to reclass
@@ -125,12 +177,12 @@ def land_cover(
             logger.warning(
                 f"Year {year} is already included as initial or final year. Skipping."
             )
-        elif year < LAND_COVER_INITIAL_YEAR or year > LAND_COVER_FINAL_YEAR:
-            if fake_data:
+        elif not year_in_range(year):
+            if fake_data and lc_source is None:
                 filtered_years.append(year)
                 logger.warning(
                     f"Year {year} is outside of available land cover data range "
-                    f"({LAND_COVER_INITIAL_YEAR}-{LAND_COVER_FINAL_YEAR}) "
+                    f"({range_desc}) "
                     "Including it anyway because fake_data=True."
                 )
             else:
@@ -147,7 +199,7 @@ def land_cover(
         years = [year_initial, year_final] + additional_years
     logger.debug(f"Adding lc layers for {years}")
     years = list(set(years))
-    lc_remapped = _select_lc(lc, years[0], logger).remap(
+    lc_remapped = select_lc(years[0]).remap(
         esa_to_custom_nesting.get_list()[0], esa_to_custom_nesting.get_list()[1]
     )
     d_lc = [
@@ -159,7 +211,7 @@ def land_cover(
     ]
     for year in years[1:]:
         lc_remapped = lc_remapped.addBands(
-            _select_lc(lc, year, logger).remap(
+            select_lc(year).remap(
                 esa_to_custom_nesting.get_list()[0], esa_to_custom_nesting.get_list()[1]
             )
         )
