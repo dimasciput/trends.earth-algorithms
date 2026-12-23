@@ -29,6 +29,18 @@ def _select_lc(lc, year, logger, fake_data=False):
 LC_SOURCE_DEFAULT_NODATA = 255
 
 
+def _load_lc_source_image(asset):
+    """Load the land cover source image.
+
+    ``asset`` is either an Earth Engine asset id, or a ``gs://`` URI of a Cloud
+    Optimized GeoTIFF in Google Cloud Storage, which is read directly (no asset
+    needs to be created or shared).
+    """
+    if asset.startswith("gs://"):
+        return ee.Image.loadGeoTIFF(asset)
+    return ee.Image(asset)
+
+
 def _select_lc_source(lc, year, lc_source):
     """Select one year from a land cover source asset.
 
@@ -87,7 +99,7 @@ def land_cover(
         range_desc = f"{LAND_COVER_INITIAL_YEAR}-{LAND_COVER_FINAL_YEAR}"
     else:
         logger.info(f"Using land cover source {lc_source['asset']}")
-        lc = ee.Image(lc_source["asset"])
+        lc = _load_lc_source_image(lc_source["asset"])
         lc = lc.updateMask(lc.neq(lc_source.get("nodata", LC_SOURCE_DEFAULT_NODATA)))
         esa_to_custom_nesting = lc_source["nesting"]
 

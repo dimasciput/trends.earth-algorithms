@@ -20,8 +20,14 @@ def _download_default(
 ):
     """
     Default function used to download data if no other function is provided for an asset
+
+    ``asset`` is an Earth Engine asset id, or a ``gs://`` URI of a Cloud Optimized
+    GeoTIFF that is read directly from Google Cloud Storage.
     """
-    in_img = ee.Image(asset)
+    if asset.startswith("gs://"):
+        in_img = ee.Image.loadGeoTIFF(asset)
+    else:
+        in_img = ee.Image(asset)
 
     info = in_img.getInfo()
     image_properties = info.get("properties", {})
